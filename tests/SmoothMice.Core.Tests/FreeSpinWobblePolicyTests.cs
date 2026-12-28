@@ -135,7 +135,16 @@ public class FreeSpinWobblePolicyTests
         }
         finally
         {
-            if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
+            // A stopped log closes its file on another thread, so the folder may still be in use for a moment.
+            Assert.True(SpinWait.SpinUntil(() =>
+            {
+                try
+                {
+                    if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
+                    return true;
+                }
+                catch (IOException) { Thread.Sleep(10); return false; }
+            }, TimeSpan.FromSeconds(5)), "a stopped log must let go of its file");
         }
     }
 
