@@ -1,6 +1,6 @@
 {
   "id": "smooth-mice",
-  "version": "3.1.0",
+  "version": "3.1.1",
   "entryAssembly": "SmoothMice.Module.dll",
   "entryType": "SmoothMice.Module.SmoothMiceModule",
   "sdkVersion": 1,
@@ -8,6 +8,15 @@
   "loadMode": "memory",
   "window": true,
   "releaseNotes": [
+    {
+      "version": "3.1.1",
+      "notes": [
+        "Smoothing is renewed when you unlock the PC or it wakes from sleep, so it no longer stays off until a restart.",
+        "Saving settings no longer holds up the mouse on a slow disk.",
+        "SmoothMice always closes with SwissTechKnife, and retries less often when something else keeps it from starting.",
+        "Diagnostic logs stay in the module's data folder, and only the 5 most recent are kept."
+      ]
+    },
     {
       "version": "3.1.0",
       "notes": [

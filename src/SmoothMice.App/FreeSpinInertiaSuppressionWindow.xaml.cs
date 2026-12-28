@@ -56,7 +56,7 @@ public partial class FreeSpinInertiaSuppressionWindow : Window, INotifyPropertyC
     public string DetectorCountersText => $"Analyzed {_analyzedCount:N0} · Dropped {_suppressedCount:N0}";
     public string DecisionLogText => _logDecisions && _detector.DecisionLogPath is { } path
         ? "Recording to " + path
-        : @"Writes every decision to %LOCALAPPDATA%\SmoothMice\Diagnostics. Turn it on only to diagnose a problem.";
+        : $@"Writes every decision to {_detector.DecisionLogDirectory ?? @"%LOCALAPPDATA%\SmoothMice\Diagnostics"}. Turn it on only to diagnose a problem.";
 
     private void SetMode(FreeSpinDetectionMode mode)
     {

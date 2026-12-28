@@ -55,7 +55,7 @@ public class StabilityRegressionTests
     {
         using var hook = new MouseHookService();
         using var coordinator = new ScrollCoordinator(new ProfileManager(DefaultSettings.CreateAppSettings()),
-            hook, new ScrollInjector(), new ActiveAppResolver());
+            hook, new ScrollInjector(), new ActiveAppResolver(), TestRouting.Inert());
         const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
         var type = typeof(ScrollCoordinator);
         var vertical = (SmoothScrollEngine)type.GetField("_vertical", flags)!.GetValue(coordinator)!;

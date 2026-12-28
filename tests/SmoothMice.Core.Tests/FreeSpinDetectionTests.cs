@@ -42,7 +42,7 @@ public sealed class FreeSpinDetectionTests
     public void PreHandledWheel_NeverQueuesMotionInTheSmoothingCoordinator()
     {
         using var hook = new MouseHookService();
-        using var coordinator = new ScrollCoordinator(new ProfileManager(DefaultSettings.CreateAppSettings()), hook, new ScrollInjector(), new ActiveAppResolver());
+        using var coordinator = new ScrollCoordinator(new ProfileManager(DefaultSettings.CreateAppSettings()), hook, new ScrollInjector(), new ActiveAppResolver(), TestRouting.Inert());
         var args = new MouseWheelHookEventArgs(120, false, false, new NativeMethods.POINT()) { Handled = true };
         typeof(ScrollCoordinator).GetMethod("OnMouseWheel", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(coordinator, [null, args]);
         var vertical = typeof(ScrollCoordinator).GetField("_vertical", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(coordinator)!;

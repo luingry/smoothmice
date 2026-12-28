@@ -39,6 +39,7 @@ public sealed class HostedMode : IDisposable
     public bool ShowOnStart { get; }
 
     public string SettingsPath => Path.Combine(DataDirectory, "settings.json");
+    public string DiagnosticsDirectory => Path.Combine(DataDirectory, "Diagnostics");
 
     /// <summary>Null unless the command line carries <c>--hosted</c> with a valid <c>--data</c> folder.</summary>
     public static HostedMode? TryParse(string[] args)

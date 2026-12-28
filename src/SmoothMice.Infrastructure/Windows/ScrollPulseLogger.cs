@@ -13,6 +13,7 @@ public sealed class ScrollPulseLogger : IDisposable
 {
     private const int QueueCapacity = 4_096;
     private const int MaximumRecords = 100_000;
+    private const string FilePrefix = "scroll-pulses-";
 
     private readonly BlockingCollection<ScrollPulseDiagnosticPulse> _pulses;
     private readonly string _path;
@@ -28,15 +29,15 @@ public sealed class ScrollPulseLogger : IDisposable
         _writer = Task.Run(Write);
     }
 
-    public static ScrollPulseLogger? TryStartDefault()
+    public static ScrollPulseLogger? TryStartDefault(string? directoryOverride = null)
     {
         try
         {
-            var directory = Path.Combine(
+            var directory = directoryOverride ?? Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "SmoothMice", "Diagnostics");
             Directory.CreateDirectory(directory);
-            var path = Path.Combine(directory, $"scroll-pulses-{DateTimeOffset.UtcNow:yyyyMMddTHHmmss.fffZ}-{Guid.NewGuid():N}.ndjson");
+            var path = Path.Combine(directory, $"{FilePrefix}{DateTimeOffset.UtcNow:yyyyMMddTHHmmss.fffZ}-{Guid.NewGuid():N}.ndjson");
             return new ScrollPulseLogger(path);
         }
         catch
@@ -67,6 +68,7 @@ public sealed class ScrollPulseLogger : IDisposable
                 _path, FileMode.CreateNew, FileAccess.Write, FileShare.Read,
                 bufferSize: 16 * 1024, FileOptions.SequentialScan);
             using var writer = new StreamWriter(stream) { AutoFlush = false };
+            DiagnosticLogRetention.Prune(Path.GetDirectoryName(_path)!, FilePrefix);
             var analyzer = new ScrollPulseDiagnosticAnalyzer(Stopwatch.Frequency);
 
             writer.WriteLine(JsonConvert.SerializeObject(new

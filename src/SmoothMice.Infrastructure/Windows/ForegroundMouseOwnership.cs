@@ -20,15 +20,21 @@ public sealed class ForegroundMouseOwnership
     private const string DesktopKey = @"Control Panel\Desktop";
 
     private readonly object _sync = new();
+    private readonly Func<uint?> _getRouting;
+    private readonly Func<uint, bool> _setRouting;
     private uint? _originalRouting;
 
-    public ForegroundMouseOwnership()
+    public ForegroundMouseOwnership() : this(ReadPersistedRouting, GetSystemRouting, SetSystemRouting) { }
+
+    /// <summary>Tests pass their own accessors, so they never touch the system setting.</summary>
+    internal ForegroundMouseOwnership(Func<uint?> readPersisted, Func<uint?> getRouting, Func<uint, bool> setRouting)
     {
+        _getRouting = getRouting;
+        _setRouting = setRouting;
         // Crash recovery: the runtime switch is never written to the registry, so the persisted
         // value is the user's real preference. Re-apply it in case a previous run died switched.
-        var persisted = ReadPersistedRouting();
-        if (persisted is { } value && TryGetRouting(out var current) && current != value)
-            _ = SetRouting(value);
+        if (readPersisted() is { } value && _getRouting() is { } current && current != value)
+            _ = _setRouting(value);
     }
 
     /// <summary>
@@ -68,9 +74,9 @@ public sealed class ForegroundMouseOwnership
         {
             if (_originalRouting is not null)
                 return false;
-            if (!TryGetRouting(out var current) || current == RoutingFocus)
+            if (_getRouting() is not { } current || current == RoutingFocus)
                 return false;
-            if (!SetRouting(RoutingFocus))
+            if (!_setRouting(RoutingFocus))
                 return false;
 
             _originalRouting = current;
@@ -85,20 +91,20 @@ public sealed class ForegroundMouseOwnership
         {
             if (_originalRouting is not { } original)
                 return;
-            _ = SetRouting(original);
+            _ = _setRouting(original);
             _originalRouting = null;
         }
     }
 
-    private static bool TryGetRouting(out uint routing)
+    private static uint? GetSystemRouting()
     {
-        routing = 0;
+        uint routing = 0;
         return NativeMethods.SystemParametersInfo(
-            NativeMethods.SpiGetMouseWheelRouting, 0, ref routing, 0);
+            NativeMethods.SpiGetMouseWheelRouting, 0, ref routing, 0) ? routing : null;
     }
 
     // No SPIF_UPDATEINIFILE: runtime only, so a reboot always restores the user's setting.
-    private static bool SetRouting(uint routing) =>
+    private static bool SetSystemRouting(uint routing) =>
         NativeMethods.SystemParametersInfo(
             NativeMethods.SpiSetMouseWheelRouting, 0, new IntPtr(routing), 0);
 

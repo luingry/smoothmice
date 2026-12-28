@@ -37,6 +37,18 @@ public sealed class FreeSpinDetectionService : IDisposable
     /// <summary>Path of the live decision log, or null when it is not recording.</summary>
     public string? DecisionLogPath => Volatile.Read(ref _decisionLog)?.Path;
 
+    /// <summary>Folder of the decision log when it is not the default one.</summary>
+    public string? DecisionLogDirectory => _decisionLogDirectory;
+
+    /// <summary>
+    /// Forgets movement, button and pulse context. Events are missed while the session is away, so what was
+    /// observed before (a button held down, for example) may no longer be true.
+    /// </summary>
+    public void ResetHistory()
+    {
+        lock (_historyGate) _wobble.Reset();
+    }
+
     public void Configure(bool enabled, FreeSpinDetectionMode mode, bool logDecisions)
     {
         var previous = Volatile.Read(ref _settings);
@@ -54,8 +66,8 @@ public sealed class FreeSpinDetectionService : IDisposable
         var record = enabled && logDecisions;
         if (record && Volatile.Read(ref _decisionLog) is null)
             Volatile.Write(ref _decisionLog, FreeSpinDecisionLogger.TryStartDefault(_decisionLogDirectory));
-        else if (!record)
-            Interlocked.Exchange(ref _decisionLog, null)?.Dispose();
+        else if (!record && Interlocked.Exchange(ref _decisionLog, null) is { } stopped)
+            Task.Run(stopped.Dispose); // Waits for the disk; this is the hook's thread.
     }
 
     private void OnPhysicalInput(object? sender, FreeSpinPhysicalInputEventArgs e)

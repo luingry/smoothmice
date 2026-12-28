@@ -6,6 +6,15 @@ public sealed class StartupRegistrationService
 {
     private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
     private const string ValueName = "SmoothMice";
+    // Written by the installer; must match installer/SmoothMice.Installer.iss.
+    private const string SetupKey = @"Software\SmoothMice";
+    private const string SetupChoiceValueName = "SetupAutoStart";
+
+    private readonly string _setupKey;
+
+    public StartupRegistrationService() : this(SetupKey) { }
+
+    internal StartupRegistrationService(string setupKey) => _setupKey = setupKey;
 
     /// <summary>Command-line flag: start hidden (notification area only).</summary>
     public const string TrayStartupArg = "/tray";
@@ -18,6 +27,25 @@ public sealed class StartupRegistrationService
         using var key = Registry.CurrentUser.OpenSubKey(RunKey, writable: false);
         var v = key?.GetValue(ValueName) as string;
         return !string.IsNullOrWhiteSpace(v);
+    }
+
+    /// <summary>
+    /// What the user chose in the installer for starting with Windows, once; null when there is no new choice.
+    /// </summary>
+    public bool? TakeSetupChoice()
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(_setupKey, writable: true);
+            if (key?.GetValue(SetupChoiceValueName) is not int choice)
+                return null;
+            key.DeleteValue(SetupChoiceValueName, throwOnMissingValue: false);
+            return choice != 0;
+        }
+        catch (Exception error) when (error is UnauthorizedAccessException or IOException or System.Security.SecurityException)
+        {
+            return null; // The saved setting keeps applying.
+        }
     }
 
     /// <summary>True if <see cref="TrayStartupArg"/> appears in process command line.</summary>

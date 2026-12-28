@@ -20,4 +20,10 @@
     <ProjectReference Include="..\..\src\SmoothMice.Infrastructure\SmoothMice.Infrastructure.csproj" />
     <ProjectReference Include="..\..\src\SmoothMice.App\SmoothMice.App.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <!-- The module's supervisor, compiled in: the module project itself ships as a package, not as a library. -->
+    <Compile Include="..\..\src\SmoothMice.Module\HostedAppSupervisor.cs" Link="Module\HostedAppSupervisor.cs" />
+    <Compile Include="..\..\src\SmoothMice.Module\ChildProcessJob.cs" Link="Module\ChildProcessJob.cs" />
+    <Reference Include="SwissTechKnife.Sdk" HintPath="..\..\src\SmoothMice.Module\lib\SwissTechKnife.Sdk.dll" />
+  </ItemGroup>
 </Project>

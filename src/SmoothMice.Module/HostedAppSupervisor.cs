@@ -33,21 +33,28 @@ internal sealed class HostedAppSupervisor : IDisposable
     private static readonly TimeSpan CrashWindow = TimeSpan.FromMinutes(1);
     private const int MaxCrashesPerWindow = 3;
     private static readonly TimeSpan OutsidePollInterval = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan MaxBlockedLaunchDelay = TimeSpan.FromMinutes(5);
     private const int ExitTimeoutMs = 3000;
 
     private readonly object _gate = new();
     private readonly string _exePath;
     private readonly string _dataDirectory;
     private readonly IModuleLog _log;
+    private readonly string _exitEventName;
     private readonly Queue<DateTime> _crashes = new();
     private Process? _process;
+    private ChildProcessJob? _job;
+    private int _blockedLaunches;
+    private DateTime _nextLaunchUtc;
     private Timer? _retry;
     private bool _stopping;
     private bool _disposed;
     private HostedAppState _state = HostedAppState.Stopped;
 
-    public HostedAppSupervisor(string exePath, string dataDirectory, IModuleLog log)
+    /// <param name="exitEventName">Only tests pass one, so they never signal a running SmoothMice.</param>
+    public HostedAppSupervisor(string exePath, string dataDirectory, IModuleLog log, string exitEventName = ExitEventName)
     {
+        _exitEventName = exitEventName;
         _exePath = exePath;
         _dataDirectory = dataDirectory;
         _log = log;
@@ -107,22 +114,34 @@ internal sealed class HostedAppSupervisor : IDisposable
 
         if (process is not null)
         {
+            EventWaitHandle? exit = null;
             try
             {
-                using (var exit = new EventWaitHandle(false, EventResetMode.ManualReset, ExitEventName))
+                exit = new EventWaitHandle(false, EventResetMode.ManualReset, _exitEventName);
+                exit.Set();
+            }
+            catch (Exception error)
+            {
+                // The wait below still ends the app.
+                _log.Warn("Could not ask SmoothMice to exit: " + error.Message);
+            }
+
+            try
+            {
+                if (!process.WaitForExit(ExitTimeoutMs))
                 {
-                    exit.Set();
-                    if (!process.WaitForExit(ExitTimeoutMs))
-                    {
-                        _log.Warn("SmoothMice did not exit in time; terminating it.");
-                        process.Kill();
-                        process.WaitForExit(1000);
-                    }
+                    _log.Warn("SmoothMice did not exit in time; terminating it.");
+                    process.Kill();
+                    process.WaitForExit(1000);
                 }
             }
             catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception)
             {
                 // Already exited.
+            }
+            finally
+            {
+                exit?.Dispose();
             }
         }
 
@@ -132,10 +151,31 @@ internal sealed class HostedAppSupervisor : IDisposable
     public void Dispose()
     {
         Stop();
-        lock (_gate) _disposed = true;
+        ChildProcessJob? job;
+        lock (_gate)
+        {
+            _disposed = true;
+            job = _job;
+            _job = null;
+        }
+        job?.Dispose();
     }
 
+    /// <summary>Launch steps run on pool and timer threads, where an escaped exception would end the host.</summary>
     private void Launch(bool show)
+    {
+        try
+        {
+            LaunchCore(show);
+        }
+        catch (Exception error)
+        {
+            _log.Error("Could not start SmoothMice.", error);
+            SetState(HostedAppState.Failed);
+        }
+    }
+
+    private void LaunchCore(bool show)
     {
         lock (_gate)
         {
@@ -182,6 +222,7 @@ internal sealed class HostedAppSupervisor : IDisposable
                 EnableRaisingEvents = true,
             };
             process.Exited += OnExited;
+            int pid;
             lock (_gate)
             {
                 if (_stopping || _disposed)
@@ -192,8 +233,10 @@ internal sealed class HostedAppSupervisor : IDisposable
                 }
                 process.Start();
                 _process = process;
+                pid = process.Id;
+                AddToJob(process);
             }
-            _log.Info($"SmoothMice started (pid {process.Id}).");
+            _log.Info($"SmoothMice started (pid {pid}).");
             SetState(HostedAppState.Running);
         }
         catch (Exception error)
@@ -203,9 +246,35 @@ internal sealed class HostedAppSupervisor : IDisposable
         }
     }
 
+    /// <summary>Called under the gate. Without the job the app still watches its parent, so a failure is only logged.</summary>
+    private void AddToJob(Process process)
+    {
+        try
+        {
+            _job ??= new ChildProcessJob();
+            _job.Add(process);
+        }
+        catch (Exception error)
+        {
+            _log.Warn("SmoothMice runs without a job object: " + error.Message);
+        }
+    }
+
     private void OnExited(object? sender, EventArgs e)
     {
-        var process = (Process)sender!;
+        try
+        {
+            HandleExit((Process)sender!);
+        }
+        catch (Exception error)
+        {
+            _log.Error("Could not handle the exit of SmoothMice.", error);
+            SetState(HostedAppState.Failed);
+        }
+    }
+
+    private void HandleExit(Process process)
+    {
         int code;
         try { code = process.ExitCode; }
         catch (InvalidOperationException) { code = -1; }
@@ -223,9 +292,11 @@ internal sealed class HostedAppSupervisor : IDisposable
 
         if (code == AlreadyRunningExitCode)
         {
+            lock (_gate) _nextLaunchUtc = DateTime.UtcNow + BlockedLaunchDelay(++_blockedLaunches);
             EnterRunningOutside();
             return;
         }
+        lock (_gate) _blockedLaunches = 0;
 
         _log.Warn($"SmoothMice exited unexpectedly (code {code}).");
         int recent;
@@ -257,12 +328,43 @@ internal sealed class HostedAppSupervisor : IDisposable
         {
             if (_stopping || _disposed) return;
             _retry?.Dispose();
-            _retry = new Timer(_ =>
-            {
-                if (!IsStandaloneRunning())
-                    Launch(show: false);
-            }, null, OutsidePollInterval, OutsidePollInterval);
+            _retry = new Timer(_ => TryTakeOver(), null, OutsidePollInterval, OutsidePollInterval);
         }
+    }
+
+    private void TryTakeOver()
+    {
+        try
+        {
+            var outside = IsStandaloneRunning();
+            lock (_gate)
+            {
+                if (outside)
+                {
+                    // A visible standalone explains the wait: launch as soon as it exits.
+                    _blockedLaunches = 0;
+                    _nextLaunchUtc = default;
+                    return;
+                }
+                if (DateTime.UtcNow < _nextLaunchUtc) return;
+            }
+            Launch(show: false);
+        }
+        catch (Exception error)
+        {
+            // The next poll tries again.
+            _log.Warn("Could not check for a standalone SmoothMice: " + error.Message);
+        }
+    }
+
+    /// <summary>
+    /// Wait before launching again when the app keeps finding another owner that is not a visible standalone:
+    /// doubles from the poll interval up to a few minutes.
+    /// </summary>
+    internal static TimeSpan BlockedLaunchDelay(int consecutive)
+    {
+        var seconds = OutsidePollInterval.TotalSeconds * Math.Pow(2, Math.Max(0, Math.Min(consecutive, 16) - 1));
+        return TimeSpan.FromSeconds(Math.Min(seconds, MaxBlockedLaunchDelay.TotalSeconds));
     }
 
     private void ScheduleLaunch(TimeSpan delay)
@@ -292,20 +394,39 @@ internal sealed class HostedAppSupervisor : IDisposable
         }
     }
 
-    /// <summary>Installed standalone is SmoothMice.exe; builds are SmoothMice-x.y.z.exe. The hosted copy is excluded.</summary>
     private static bool IsStandaloneRunning()
     {
+        int session;
+        using (var current = Process.GetCurrentProcess())
+            session = current.SessionId;
+
         var found = false;
         foreach (var p in Process.GetProcesses())
         {
-            var name = p.ProcessName;
-            if (string.Equals(name, StandaloneProcessName, StringComparison.OrdinalIgnoreCase) ||
-                name.StartsWith(StandaloneProcessName + "-", StringComparison.OrdinalIgnoreCase))
-                found = true;
-            p.Dispose();
+            try
+            {
+                found |= IsStandalone(p.ProcessName, p.SessionId, session);
+            }
+            catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception)
+            {
+                // Exited while the list was being read.
+            }
+            finally
+            {
+                p.Dispose();
+            }
         }
         return found;
     }
+
+    /// <summary>
+    /// Installed standalone is SmoothMice.exe; builds are SmoothMice-x.y.z.exe. The hosted copy is excluded, and so
+    /// are other Windows sessions: the single-instance mutex and the mouse hook belong to one session.
+    /// </summary>
+    internal static bool IsStandalone(string processName, int processSession, int session) =>
+        processSession == session &&
+        (string.Equals(processName, StandaloneProcessName, StringComparison.OrdinalIgnoreCase) ||
+         processName.StartsWith(StandaloneProcessName + "-", StringComparison.OrdinalIgnoreCase));
 
     private static bool SignalNamedEvent(string name)
     {

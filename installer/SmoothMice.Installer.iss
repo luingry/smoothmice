@@ -64,4 +64,53 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: de
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
 
 [Registry]
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "SmoothMice"; ValueData: """{app}\{#MyAppExeName}"" /tray"; Flags: uninsdeletevalue; Tasks: startup
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "SmoothMice"; ValueData: """{app}\{#MyAppExeName}"" /tray"; Tasks: startup; Check: AppliesStartupChoice
+; The choice made here becomes the app's own setting on its next start (StartupRegistrationService.TakeSetupChoice).
+Root: HKCU; Subkey: "Software\SmoothMice"; ValueType: dword; ValueName: "SetupAutoStart"; ValueData: "1"; Tasks: startup; Check: AppliesStartupChoice
+Root: HKCU; Subkey: "Software\SmoothMice"; ValueType: dword; ValueName: "SetupAutoStart"; ValueData: "0"; Tasks: not startup; Check: AppliesStartupChoice
+
+[Code]
+const
+  RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
+  SetupKey = 'Software\SmoothMice';
+  UninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{B5F3C2A1-4D6E-4F90-9A1B-2C3D4E5F6078}_is1';
+
+var
+  Upgrading: Boolean;
+  StartupChoiceShown: Boolean;
+
+function InitializeSetup: Boolean;
+begin
+  Upgrading := RegKeyExists(HKEY_CURRENT_USER, UninstallKey);
+  Result := True;
+end;
+
+// An in-app update is silent and asks nothing: it leaves the user's current choice alone.
+function AppliesStartupChoice: Boolean;
+begin
+  Result := not (Upgrading and WizardSilent);
+end;
+
+// On an upgrade the box shows what is true now, not what was ticked in the previous setup.
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  if (CurPageID = wpSelectTasks) and Upgrading and not StartupChoiceShown then
+  begin
+    StartupChoiceShown := True;
+    if RegValueExists(HKEY_CURRENT_USER, RunKey, 'SmoothMice') then
+      WizardSelectTasks('startup')
+    else
+      WizardSelectTasks('!startup');
+  end;
+end;
+
+// The app writes the Run value too, so it is removed whatever was chosen in setup.
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usPostUninstall then
+  begin
+    RegDeleteValue(HKEY_CURRENT_USER, RunKey, 'SmoothMice');
+    RegDeleteValue(HKEY_CURRENT_USER, SetupKey, 'SetupAutoStart');
+    RegDeleteKeyIfEmpty(HKEY_CURRENT_USER, SetupKey);
+  end;
+end;
