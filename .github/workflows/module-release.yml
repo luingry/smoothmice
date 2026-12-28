@@ -52,3 +52,13 @@ jobs:
           name: module-package
           path: artifacts/module/*.zip
           if-no-files-found: error
+
+  # Only the 3 most recent releases stay on GitHub: rule and script in the SwissTechKnife repository
+  # (docs/MODULES.md, "Releases kept").
+  prune:
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: luingry/SwissTechKnife/.github/actions/prune-releases@main

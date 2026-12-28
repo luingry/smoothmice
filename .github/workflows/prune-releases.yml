@@ -1,0 +1,21 @@
+name: Prune releases
+
+# App releases (vX.Y.Z) are published by hand, outside module-release.yml, which prunes after its own.
+# Only the 3 most recent releases stay on GitHub: rule and script in the SwissTechKnife repository
+# (docs/MODULES.md, "Releases kept").
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+concurrency:
+  group: prune-releases
+  cancel-in-progress: false
+
+jobs:
+  prune:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: luingry/SwissTechKnife/.github/actions/prune-releases@main
