@@ -50,7 +50,7 @@ public class FreeSpinInertiaSuppressionWindowTests
                 var picker = new RunningWindowPickerDialog([]);
                 picker.Close();
                 var profiles = new ProfileManager(DefaultSettings.CreateAppSettings());
-                using var coordinator = new ScrollCoordinator(profiles, hook, new ScrollInjector(), new ActiveAppResolver());
+                using var coordinator = new ScrollCoordinator(profiles, hook, new ScrollInjector(), new ActiveAppResolver(), TestRouting.Inert());
                 var monitor = new ScrollPulseMonitorWindow(hook, profiles, coordinator);
                 var monitorViewModel = (ScrollPulseMonitorViewModel)monitor.DataContext;
                 var now = DateTimeOffset.UtcNow;

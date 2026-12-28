@@ -24,6 +24,12 @@ internal sealed class ScrollTickScheduler : IDisposable
     public bool IsHighResolution { get; }
     public Task Completion => _completion.Task;
 
+    /// <summary>True once disposed, or after a failing tick ended the worker; it cannot be started again.</summary>
+    public bool IsDead
+    {
+        get { lock (_gate) return _disposed; }
+    }
+
     internal ScrollTickScheduler(Action tick, bool forceFallback = false)
     {
         _tick = tick;

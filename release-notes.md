@@ -4,6 +4,26 @@ Read this file before changing `<Version>` in `Directory.Build.props`. Every new
 
 ---
 
+## 2.2.14 — 2026-12-28
+
+### Smoothing
+
+- Smoothing is renewed when the PC is unlocked or wakes from sleep. Windows can drop the mouse hook without notice, and smoothing then stayed off until a restart.
+- Settings are saved off the thread that handles the mouse, so a slow disk no longer delays input.
+- If the scroll worker ever fails it is replaced; if it keeps failing, the wheel works without smoothing instead of not at all.
+- The Windows wheel routing setting is always restored on exit, even when the last save fails.
+
+### Install and update
+
+- In-app updates work for any Windows user name or folder, including names with accents or `%`.
+- An update is installed only after its SHA-256 matches the one GitHub publishes for it.
+- The installer's "Start SmoothMice when Windows starts" choice becomes the app's setting. An in-app update leaves the current choice alone.
+- Uninstalling always removes the start-with-Windows entry.
+
+### Diagnostics
+
+- Only the 5 most recent files of each diagnostic log are kept.
+
 ## 2.2.13 — 2026-10-04
 
 ### Startup

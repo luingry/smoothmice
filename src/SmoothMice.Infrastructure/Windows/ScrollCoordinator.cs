@@ -29,12 +29,16 @@ public sealed class ScrollCoordinator : IDisposable
     private readonly ScrollInjector _injector;
     private readonly ActiveAppResolver _apps;
     private readonly object _gate = new();
-    private readonly ForegroundMouseOwnership _mouseOwnership = new();
+    private readonly ForegroundMouseOwnership _mouseOwnership;
 
     private readonly SmoothScrollEngine _vertical   = new();
     private readonly SmoothScrollEngine _horizontal = new();
 
+    /// <summary>After this many failed delivery workers, events pass through unsmoothed until the next recovery.</summary>
+    private const int MaxSchedulerFailures = 3;
+
     private ScrollTickScheduler? _tickTimer;
+    private int  _schedulerFailures;
     private bool _running;
     private int  _ticking;
     private long _sessionGeneration;
@@ -89,7 +93,13 @@ public sealed class ScrollCoordinator : IDisposable
     public ScrollCoordinator(
         ProfileManager profiles, MouseHookService hook,
         ScrollInjector injector, ActiveAppResolver apps)
+        : this(profiles, hook, injector, apps, new ForegroundMouseOwnership()) { }
+
+    internal ScrollCoordinator(
+        ProfileManager profiles, MouseHookService hook,
+        ScrollInjector injector, ActiveAppResolver apps, ForegroundMouseOwnership mouseOwnership)
     {
+        _mouseOwnership = mouseOwnership;
         _profiles = profiles;
         _hook     = hook;
         _injector = injector;
@@ -120,22 +130,43 @@ public sealed class ScrollCoordinator : IDisposable
         lock (_gate)
         {
             if (!_running) return;
-            DisarmTimer();
             _hook.Uninstall();
             _mouseOwnership.Restore();
-            _vertical.Reset();
-            _horizontal.Reset();
-            ResetEwma();
-            _cachedSettings   = null;
-            _cachedHwnd       = IntPtr.Zero;
-            _cachedIsElevated = false;
-            _sessionGeneration++;
-            _injectionGuard.Invalidate();
+            DropSession();
             _running = false;
         }
     }
 
     public void RefreshEnabledState() => Start();
+
+    /// <summary>
+    /// Brings smoothing back after the session was away (sleep, lock), when Windows may have dropped the hook.
+    /// Must run on the hook's thread; does nothing while stopped.
+    /// </summary>
+    public void RecoverHook()
+    {
+        lock (_gate)
+        {
+            if (!_running) return;
+            _hook.Reinstall();
+            DropSession();
+            _schedulerFailures = 0;
+        }
+    }
+
+    // Called under _gate: forgets the animation in progress and everything cached for it.
+    private void DropSession()
+    {
+        DisarmTimer();
+        _vertical.Reset();
+        _horizontal.Reset();
+        ResetEwma();
+        _cachedSettings   = null;
+        _cachedHwnd       = IntPtr.Zero;
+        _cachedIsElevated = false;
+        _sessionGeneration++;
+        _injectionGuard.Invalidate();
+    }
 
     private void OnSettingsChanged(object? sender, EventArgs e)
     {
@@ -218,6 +249,9 @@ public sealed class ScrollCoordinator : IDisposable
 
         lock (_gate)
         {
+            // Never consume an event that nothing would deliver.
+            if (!EnsureScheduler()) return;
+
             PrepareTarget(hwndTarget);
             _injectionGuard.ObserveInput(hwndTarget, e.Delta, e.IsHorizontal);
             var wasQuiet = _vertical.IsQuiet() && _horizontal.IsQuiet();
@@ -248,8 +282,11 @@ public sealed class ScrollCoordinator : IDisposable
 
             // Arm the timer only when transitioning from idle to active.
             // If already animating the timer is already running — no-op needed.
-            if (wasQuiet)
-                ArmTimer();
+            if (wasQuiet && !TryArmTimer())
+            {
+                DropSession();
+                e.Handled = false;
+            }
         }
     }
 
@@ -381,9 +418,39 @@ public sealed class ScrollCoordinator : IDisposable
 
     // ── Timer arm / disarm — must be called under _gate ────────────────────
 
-    private void ArmTimer()
+    /// <summary>
+    /// Replaces a delivery worker that a failing tick ended, dropping the motion it left behind. False when there is
+    /// none to use, so the caller lets the event through.
+    /// </summary>
+    private bool EnsureScheduler()
     {
-        _tickTimer?.Start();
+        if (_tickTimer is { IsDead: false }) return true;
+        if (_tickTimer is null || _schedulerFailures >= MaxSchedulerFailures) return false;
+
+        _schedulerFailures++;
+        DropSession();
+        try
+        {
+            _tickTimer = new ScrollTickScheduler(Tick);
+            return true;
+        }
+        catch (System.ComponentModel.Win32Exception)
+        {
+            return false; // The dead worker stays, so the next event tries again.
+        }
+    }
+
+    private bool TryArmTimer()
+    {
+        try
+        {
+            _tickTimer?.Start();
+            return _tickTimer is not null;
+        }
+        catch (Exception error) when (error is ObjectDisposedException or System.ComponentModel.Win32Exception)
+        {
+            return false;
+        }
     }
 
     private void DisarmTimer()
@@ -440,6 +507,7 @@ public sealed class ScrollCoordinator : IDisposable
     public void Dispose()
     {
         Stop();
+        _mouseOwnership.Restore(); // Also when a failed start left the coordinator stopped.
         lock (_gate)
         {
             _tickTimer?.Dispose();

@@ -12,6 +12,7 @@ public sealed class FreeSpinDecisionLogger : IDisposable
 {
     private const int QueueCapacity = 1_024;
     private const int MaximumRecords = 50_000;
+    private const string FilePrefix = "free-spin-live-";
     private readonly BlockingCollection<string> _lines = new(new ConcurrentQueue<string>(), QueueCapacity);
     private readonly Task _writer;
     private int _disposed;
@@ -30,7 +31,7 @@ public sealed class FreeSpinDecisionLogger : IDisposable
         {
             var directory = directoryOverride ?? System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SmoothMice", "Diagnostics");
             Directory.CreateDirectory(directory);
-            return new FreeSpinDecisionLogger(System.IO.Path.Combine(directory, $"free-spin-live-{DateTimeOffset.UtcNow:yyyyMMddTHHmmssfff}.ndjson"));
+            return new FreeSpinDecisionLogger(System.IO.Path.Combine(directory, $"{FilePrefix}{DateTimeOffset.UtcNow:yyyyMMddTHHmmssfff}.ndjson"));
         }
         catch { return null; }
     }
@@ -61,6 +62,7 @@ public sealed class FreeSpinDecisionLogger : IDisposable
         try
         {
             using var writer = new StreamWriter(new FileStream(Path, FileMode.CreateNew, FileAccess.Write, FileShare.Read));
+            DiagnosticLogRetention.Prune(System.IO.Path.GetDirectoryName(Path)!, FilePrefix);
             var written = 0;
             foreach (var line in _lines.GetConsumingEnumerable())
             {

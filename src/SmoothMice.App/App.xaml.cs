@@ -7,6 +7,7 @@ using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
+using Microsoft.Win32;
 using SmoothMice.App.ViewModels;
 using SmoothMice.Core.Profiles;
 using SmoothMice.Core.Updates;
@@ -26,6 +27,8 @@ public partial class App : Application
     private SingleInstanceGuard? _instance;
     private HostedMode? _hosted;
     private JsonSettingsRepository? _repo;
+    private BackgroundSettingsWriter? _settingsWriter;
+    private int _applyAutoStart;
     private ProfileManager? _profiles;
     private ScrollCoordinator? _coordinator;
     private ScrollPulseLogger? _scrollPulseLogger;
@@ -99,17 +102,30 @@ public partial class App : Application
 
         _repo = new JsonSettingsRepository(_hosted?.SettingsPath);
         var loaded = _repo.LoadOrCreate();
+        if (!hosted)
+        {
+            _startup = new StartupRegistrationService();
+            if (_startup.TakeSetupChoice() is { } autoStart)
+            {
+                loaded.AutoStartOnLogin = autoStart;
+                _applyAutoStart = 1;
+            }
+        }
         _profiles = new ProfileManager(loaded);
+        _settingsWriter = new BackgroundSettingsWriter(WriteSettings, error =>
+            Dispatcher.BeginInvoke(new Action(() => ShowSaveError(error))));
+        if (_applyAutoStart != 0)
+            _settingsWriter.Request();
         ApplyTheme(loaded.DarkMode);
 
         if (!hosted)
             TryNotifyOtaInstallFailureFromLastRun();
 
         if (e.Args.Any(arg => string.Equals(arg, "--scroll-log", StringComparison.OrdinalIgnoreCase)))
-            _scrollPulseLogger = ScrollPulseLogger.TryStartDefault();
+            _scrollPulseLogger = ScrollPulseLogger.TryStartDefault(_hosted?.DiagnosticsDirectory);
 
         _mouseHook = new MouseHookService(_scrollPulseLogger);
-        _freeSpinDetector = new FreeSpinDetectionService(_mouseHook);
+        _freeSpinDetector = new FreeSpinDetectionService(_mouseHook, _hosted?.DiagnosticsDirectory);
         _freeSpinDetector.Configure(loaded.FreeSpinInertiaSuppressionEnabled, loaded.FreeSpinDetectionMode, loaded.FreeSpinDecisionLogEnabled);
         var injector = new ScrollInjector();
         var apps = new ActiveAppResolver();
@@ -117,7 +133,6 @@ public partial class App : Application
 
         if (!hosted)
         {
-            _startup = new StartupRegistrationService();
             _tray = new TrayIconService();
             _tray.OpenRequested += (_, _) => Current.Dispatcher.Invoke(ShowMainWindow);
             _tray.ToggleEnableRequested += (_, _) =>
@@ -171,6 +186,8 @@ public partial class App : Application
         Dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(() =>
         {
             _coordinator?.RefreshEnabledState();
+            SystemEvents.SessionSwitch += OnSessionSwitch;
+            SystemEvents.PowerModeChanged += OnPowerModeChanged;
         }));
 
         Dispatcher.BeginInvoke(
@@ -186,6 +203,31 @@ public partial class App : Application
                 _ = CheckForUpdatesAsync(manual: false);
             }));
     }
+
+    private void OnSessionSwitch(object sender, SessionSwitchEventArgs e)
+    {
+        if (IsSessionBack(e.Reason))
+            RecoverHook();
+    }
+
+    private void OnPowerModeChanged(object sender, PowerModeChangedEventArgs e)
+    {
+        if (e.Mode == PowerModes.Resume)
+            RecoverHook();
+    }
+
+    internal static bool IsSessionBack(SessionSwitchReason reason) => reason is
+        SessionSwitchReason.SessionUnlock or SessionSwitchReason.ConsoleConnect or SessionSwitchReason.RemoteConnect;
+
+    /// <summary>
+    /// Windows can drop the mouse hook without notice while the PC sleeps or is locked. Coming back is the only
+    /// moment it is renewed: nothing polls. The hook belongs to the UI thread, so it is renewed there.
+    /// </summary>
+    private void RecoverHook() => Dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(() =>
+    {
+        _coordinator?.RecoverHook();
+        _freeSpinDetector?.ResetHistory();
+    }));
 
     private void ShowMainWindow()
     {
@@ -281,7 +323,7 @@ public partial class App : Application
 
     private async Task CheckForUpdatesAsync(bool manual)
     {
-        if (_profiles is null || _repo is null || _updateChecker is null)
+        if (_profiles is null || _settingsWriter is null || _updateChecker is null)
             return;
 
         if (!await _updateCheckGate.WaitAsync(0).ConfigureAwait(false))
@@ -309,7 +351,7 @@ public partial class App : Application
             }
 
             _profiles.SetLastSuccessfulUpdateCheckUtc(DateTimeOffset.UtcNow);
-            _repo.Save(_profiles.Snapshot);
+            _settingsWriter.Flush();
 
             if (result.UpdateAvailable)
             {
@@ -370,6 +412,7 @@ public partial class App : Application
                     await GitHubReleaseUpdateChecker
                         .DownloadInstallerToFileAsync(
                             result.InstallerDownloadUrl!,
+                            result.InstallerDigest,
                             setupPath,
                             SmoothMiceHttpUserAgent(),
                             progress,
@@ -385,42 +428,14 @@ public partial class App : Application
                     var errFlag = LastOtaSetupErrorPath();
                     var batPath = Path.Combine(workDir, "_run_install.bat");
                     var logPrefix = Path.Combine(workDir, "setup");
-                    // Wait for exit, then taskkill (best-effort) so Inno can replace SmoothMice.exe; /CLOSEAPPLICATIONS as backup.
-                    // Setup failures can be transient (files still locked, antivirus scanning the fresh download),
-                    // so retry a few times before reporting; each attempt writes its own Inno log.
-                    // After install: /postota = one normal layout pass, then app relaunches with /tray (fixes bad WPF size after OTA).
-                    // Waits use ping, not timeout: timeout.exe exits at once when stdin is not a console, and a PATH with
-                    // Git/coreutils first resolves "timeout" to the GNU tool. Either way the wait was skipped and setup ran
-                    // while the app was still exiting. Full System32 paths avoid PATH lookups.
-                    const string sys32 = @"%SystemRoot%\System32\";
-                    var bat = "@echo off\r\n" +
-                              "setlocal\r\n" +
-                              "set attempt=0\r\n" +
-                              $"{sys32}ping.exe -n 6 127.0.0.1 >nul\r\n" +
-                              ":retry\r\n" +
-                              "set /a attempt+=1\r\n" +
-                              $"{sys32}taskkill.exe /IM SmoothMice.exe /F >nul 2>&1\r\n" +
-                              $"{sys32}ping.exe -n 3 127.0.0.1 >nul\r\n" +
-                              $"start /wait \"\" \"{EscapeForBatchPath(setupPath)}\" /VERYSILENT /SUPPRESSMSGBOXES /SP- /NORESTART /CLOSEAPPLICATIONS \"/LOG={EscapeForBatchPath(logPrefix)}-%attempt%.log\"\r\n" +
-                              "set rc=%errorlevel%\r\n" +
-                              "if %rc%==0 goto done\r\n" +
-                              "if %attempt% lss 3 (\r\n" +
-                              $"  {sys32}ping.exe -n 6 127.0.0.1 >nul\r\n" +
-                              "  goto retry\r\n" +
-                              ")\r\n" +
-                              $"> \"{EscapeForBatchPath(errFlag)}\" echo Setup exit code %rc% after %attempt% attempts. Log: {logPrefix}-%attempt%.log\r\n" +
-                              ":done\r\n" +
-                              $"if exist \"{EscapeForBatchPath(installedExe)}\" start \"\" \"{EscapeForBatchPath(installedExe)}\" {StartupRegistrationService.PostOtaRelaunchArg}\r\n" +
-                              "del \"%~f0\"\r\n";
-
-                    File.WriteAllText(batPath, bat);
+                    File.WriteAllText(batPath, UpdateInstallScript.Text(StartupRegistrationService.PostOtaRelaunchArg));
 
                     Dispatcher.Invoke(() =>
                     {
                         try
                         {
                             _vm?.Save();
-                            _repo.Save(_profiles.Snapshot);
+                            _settingsWriter.Flush();
                         }
                         catch
                         {
@@ -429,15 +444,7 @@ public partial class App : Application
 
                         try
                         {
-                        var psi = new ProcessStartInfo
-                        {
-                            FileName = "cmd.exe",
-                            Arguments = $"/c \"{batPath}\"",
-                            UseShellExecute = false,
-                            CreateNoWindow = true,
-                            WindowStyle = ProcessWindowStyle.Hidden,
-                        };
-                            Process.Start(psi);
+                            Process.Start(UpdateInstallScript.CreateStartInfo(batPath, setupPath, logPrefix, errFlag, installedExe));
                         }
                         catch (Exception ex)
                         {
@@ -490,10 +497,6 @@ public partial class App : Application
         return $"SmoothMice/{v} (+https://github.com/luingry/smoothmice)";
     }
 
-    /// <summary>Duplica aspas para uso dentro de linhas batch entre aspas duplas.</summary>
-    private static string EscapeForBatchPath(string path) =>
-        path.Replace("\"", "\"\"");
-
     private static Version? TryGetCurrentAppVersion()
     {
         var asm = Assembly.GetExecutingAssembly();
@@ -516,58 +519,75 @@ public partial class App : Application
 
     private void Persist()
     {
-        if (_vm is null || _profiles is null || _repo is null || _coordinator is null)
+        if (_vm is null || _profiles is null || _settingsWriter is null || _coordinator is null)
             return;
 
         try
         {
             _vm.Save();
-            var snap = _profiles.Snapshot;
-            _repo.Save(snap);
-
-            // Hosted: the host starts SmoothMice; the standalone Run entry is left as the user set it.
-            if (_startup is not null && Process.GetCurrentProcess().MainModule?.FileName is { Length: > 0 } exe)
-                _startup.SetEnabled(snap.AutoStartOnLogin, exe);
+            Interlocked.Exchange(ref _applyAutoStart, 1);
+            _settingsWriter.Request();
 
             _coordinator.RefreshEnabledState();
-            var globalEnabled = snap.Profiles.FirstOrDefault(p => p.IsGlobal)?.Settings.Enabled ?? true;
+            var globalEnabled = _profiles.Snapshot.Profiles.FirstOrDefault(p => p.IsGlobal)?.Settings.Enabled ?? true;
             _tray?.SetEnabledMenuText(globalEnabled);
         }
         catch (Exception ex)
         {
-            MessageBox.Show($"Could not save settings: {ex.Message}", "SmoothMice", MessageBoxButton.OK,
-                MessageBoxImage.Warning);
+            ShowSaveError(ex);
         }
     }
 
+    /// <summary>Runs in <see cref="_settingsWriter"/>, usually on a pool thread: this thread owns the mouse hook.</summary>
+    private void WriteSettings()
+    {
+        var snap = _profiles!.Snapshot;
+        _repo!.Save(snap);
+
+        // Hosted: the host starts SmoothMice; the standalone Run entry is left as the user set it.
+        if (Interlocked.Exchange(ref _applyAutoStart, 0) != 0 && _startup is not null &&
+            Process.GetCurrentProcess().MainModule?.FileName is { Length: > 0 } exe)
+            _startup.SetEnabled(snap.AutoStartOnLogin, exe);
+    }
+
+    private static void ShowSaveError(Exception error) =>
+        MessageBox.Show($"Could not save settings: {error.Message}", "SmoothMice", MessageBoxButton.OK,
+            MessageBoxImage.Warning);
+
     protected override void OnExit(ExitEventArgs e)
     {
-        try
-        {
-            if (_vm is not null && _profiles is not null && _repo is not null)
-            {
-                _vm.Save();
-                _repo.Save(_profiles.Snapshot);
-            }
+        SystemEvents.SessionSwitch -= OnSessionSwitch;
+        SystemEvents.PowerModeChanged -= OnPowerModeChanged;
 
-            _scrollMonitorWindow?.Close();
-            _scrollMonitorWindow = null;
-            _freeSpinInertiaSuppressionWindow?.Close();
-            _freeSpinInertiaSuppressionWindow = null;
-            _freeSpinDetector?.Dispose();
-            _freeSpinDetector = null;
-            _coordinator?.Dispose();
-            _scrollPulseLogger?.Dispose();
-            _tray?.Dispose();
-            _updateChecker?.Dispose();
-            _updateCheckGate.Dispose();
-        }
-        finally
-        {
+        RunAll(
+            // First: removes the hook before any disk work, and gives the system its wheel routing back.
+            () => _coordinator?.Dispose(),
+            () =>
+            {
+                if (_vm is null || _settingsWriter is null) return;
+                _vm.Save();
+                _settingsWriter.Flush();
+            },
+            () => _scrollMonitorWindow?.Close(),
+            () => _freeSpinInertiaSuppressionWindow?.Close(),
+            () => _freeSpinDetector?.Dispose(),
+            () => _scrollPulseLogger?.Dispose(),
+            () => _tray?.Dispose(),
+            () => _updateChecker?.Dispose(),
+            () => _updateCheckGate.Dispose(),
             // Released only after the final settings save, so a successor never loads stale state.
-            _instance?.Dispose();
-            _hosted?.Dispose();
-            base.OnExit(e);
+            () => _instance?.Dispose(),
+            () => _hosted?.Dispose());
+        base.OnExit(e);
+    }
+
+    /// <summary>Runs every step, whatever the ones before it threw.</summary>
+    internal static void RunAll(params Action[] steps)
+    {
+        foreach (var step in steps)
+        {
+            try { step(); }
+            catch (Exception error) { Trace.TraceError("Exit step failed: {0}", error); }
         }
     }
 

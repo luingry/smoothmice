@@ -1,5 +1,19 @@
 # Resolved errors
 
+## 2026-12-28 — Smoothing stopped until a restart although the app was running
+
+- Symptom: after sleep, a lock or a very slow moment, scrolling is no longer smooth and nothing reports it.
+- Root cause: Windows removes a low-level hook without notice after its callbacks time out. `Install` returned early because it still held the old handle. The hook's thread is the UI thread, which also saved settings to disk.
+- Solution: `ScrollCoordinator.RecoverHook` renews the hook on session unlock/connect and on resume (`SystemEvents`, no polling): the new hook is set before the old one is removed, on the thread that owns it, so one event never sees both. Scroll in progress and Free-Spin context are dropped, because events were missed. Settings are saved by `BackgroundSettingsWriter` on a pool thread; only the final save on exit is synchronous, after the hook is gone.
+- Prevention: no disk, registry or waiting on the hook's thread. A hook that is not called cannot be detected without polling, so renew it at the moments it is likely to be gone. The new hook goes to the front of the hook chain; Winput LAN puts its own in front again whenever control switches to another PC.
+
+## 2026-12-28 — In-app update did nothing for user names with accents or `%`
+
+- Symptom: the app closes and is neither updated nor reopened.
+- Root cause: the generated batch contained the paths. `cmd` reads a batch in the OEM code page, not in UTF-8, and expands `%` in it.
+- Solution: `UpdateInstallScript` is constant ASCII; paths go through environment variables, and the batch itself is started with `cmd /d /s /c ""%VAR%""`. The error report is written after `chcp 65001`, because the app reads it as UTF-8.
+- Prevention: never write a path into a generated batch. In a test, do not use a `.cmd` as the program that the batch starts: `start` runs it with `cmd /K`, which stays open.
+
 ## 2026-10-01 — OTA update failed once with "OTA_SETUP_FAILED code %ERRORLEVEL%", then worked on retry
 
 - Symptom: on another machine the in-app update reported `OTA_SETUP_FAILED code %ERRORLEVEL%` on the next start; running the update again succeeded.

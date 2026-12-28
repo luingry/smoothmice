@@ -7,7 +7,7 @@
     <RootNamespace>SmoothMice.Module</RootNamespace>
     <AssemblyName>SmoothMice.Module</AssemblyName>
     <!-- Module package version (module.json); independent of the standalone app version. -->
-    <Version>3.0.0</Version>
+    <Version>3.1.1</Version>
     <UseWPF>true</UseWPF>
     <DebugType>embedded</DebugType>
   </PropertyGroup>

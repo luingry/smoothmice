@@ -1,5 +1,6 @@
 using System.Net.Http;
 using System.Reflection;
+using System.Security.Cryptography;
 using Newtonsoft.Json.Linq;
 
 namespace SmoothMice.Infrastructure.Updates;
@@ -16,7 +17,8 @@ public sealed record UpdateQueryResult(
     string? LatestVersionLabel,
     string? ReleasePageUrl,
     string? InstallerAssetName,
-    string? InstallerDownloadUrl);
+    string? InstallerDownloadUrl,
+    string? InstallerDigest = null);
 
 /// <summary>
 /// Uses the REST API <c>GET /repos/.../releases/latest</c>, which returns the same data as the release page
@@ -82,15 +84,15 @@ public sealed class GitHubReleaseUpdateChecker : IDisposable
                 ? $"https://github.com/{Owner}/{Repo}/releases/latest"
                 : pageUrl;
 
-            var (installerName, installerUrl) = TryPickWindowsSetupAsset(root);
+            var (installerName, installerUrl, installerDigest) = TryPickWindowsSetupAsset(root);
 
             if (currentVersion is null)
             {
-                return new UpdateQueryResult(true, null, false, latest.ToString(3), releasePageUrl, installerName, installerUrl);
+                return new UpdateQueryResult(true, null, false, latest.ToString(3), releasePageUrl, installerName, installerUrl, installerDigest);
             }
 
             var newer = latest > NormalizeVersion(currentVersion);
-            return new UpdateQueryResult(true, null, newer, latest.ToString(3), releasePageUrl, installerName, installerUrl);
+            return new UpdateQueryResult(true, null, newer, latest.ToString(3), releasePageUrl, installerName, installerUrl, installerDigest);
         }
         catch (Exception ex)
         {
@@ -98,18 +100,15 @@ public sealed class GitHubReleaseUpdateChecker : IDisposable
         }
     }
 
-    /// <summary>Downloads the installer from the asset URL (GitHub / objects.githubusercontent.com).</summary>
-    public static Task DownloadInstallerToFileAsync(
-        string sourceUrl,
-        string destinationPath,
-        string userAgent,
-        CancellationToken ct = default) =>
-        DownloadInstallerToFileAsync(sourceUrl, destinationPath, userAgent, progress: null, ct);
-
-    /// <inheritdoc cref="DownloadInstallerToFileAsync(string,string,string,CancellationToken)"/>
+    /// <summary>
+    /// Downloads the installer from the asset URL (GitHub / objects.githubusercontent.com) and checks it against the
+    /// SHA-256 GitHub reports for that asset. Without a valid digest nothing is downloaded.
+    /// </summary>
+    /// <param name="digest">The asset's <c>digest</c> (<c>sha256:…</c>).</param>
     /// <param name="progress">Bytes read and total (when <c>Content-Length</c> is present).</param>
     public static async Task DownloadInstallerToFileAsync(
         string sourceUrl,
+        string? digest,
         string destinationPath,
         string userAgent,
         IProgress<DownloadProgress>? progress,
@@ -117,7 +116,43 @@ public sealed class GitHubReleaseUpdateChecker : IDisposable
     {
         if (!IsTrustedGitHubDownloadUrl(sourceUrl))
             throw new InvalidOperationException("Unrecognized download URL (expected GitHub).");
+        var expectedHash = ParseSha256Digest(digest)
+            ?? throw new InvalidDataException("GitHub did not report a checksum for this installer, so it cannot be verified.");
 
+        await DownloadAsync(sourceUrl, destinationPath, userAgent, progress, ct).ConfigureAwait(false);
+        VerifyInstaller(destinationPath, expectedHash);
+    }
+
+    /// <summary>The 64 hex digits of a <c>sha256:…</c> digest, or null when it is missing or malformed.</summary>
+    internal static string? ParseSha256Digest(string? digest)
+    {
+        const string prefix = "sha256:";
+        if (digest is null || !digest.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            return null;
+        var hash = digest.Substring(prefix.Length);
+        return hash.Length == 64 && hash.All(Uri.IsHexDigit) ? hash : null;
+    }
+
+    /// <summary>Deletes the file and throws when its SHA-256 is not the expected one.</summary>
+    internal static void VerifyInstaller(string path, string expectedHash)
+    {
+        string actual;
+        using (var sha = SHA256.Create())
+        using (var file = File.OpenRead(path))
+            actual = BitConverter.ToString(sha.ComputeHash(file)).Replace("-", "");
+        if (string.Equals(actual, expectedHash, StringComparison.OrdinalIgnoreCase))
+            return;
+        File.Delete(path);
+        throw new InvalidDataException("The downloaded installer does not match the published checksum.");
+    }
+
+    private static async Task DownloadAsync(
+        string sourceUrl,
+        string destinationPath,
+        string userAgent,
+        IProgress<DownloadProgress>? progress,
+        CancellationToken ct)
+    {
         using var client = new HttpClient { Timeout = TimeSpan.FromMinutes(20) };
         client.DefaultRequestHeaders.UserAgent.ParseAdd(userAgent);
 
@@ -152,34 +187,36 @@ public sealed class GitHubReleaseUpdateChecker : IDisposable
             throw new IOException($"Incomplete download: received {read} of {expected} bytes.");
     }
 
-    private static (string? Name, string? Url) TryPickWindowsSetupAsset(JObject root)
+    private static (string? Name, string? Url, string? Digest) TryPickWindowsSetupAsset(JObject root)
     {
         var assets = root["assets"] as JArray;
         if (assets is null)
-            return (null, null);
+            return (null, null, null);
 
-        string? fallbackName = null, fallbackUrl = null;
+        string? fallbackName = null, fallbackUrl = null, fallbackDigest = null;
 
         foreach (var a in assets)
         {
             var name = a["name"]?.Value<string>();
             var url = a["browser_download_url"]?.Value<string>();
+            var digest = a["digest"]?.Value<string>();
             if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(url))
                 continue;
             if (!name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
                 continue;
 
             if (name.StartsWith("SmoothMice_Setup_", StringComparison.OrdinalIgnoreCase))
-                return (name, url);
+                return (name, url, digest);
 
             if (name.IndexOf("Setup", StringComparison.OrdinalIgnoreCase) >= 0 && fallbackUrl is null)
             {
                 fallbackName = name;
                 fallbackUrl = url;
+                fallbackDigest = digest;
             }
         }
 
-        return (fallbackName, fallbackUrl);
+        return (fallbackName, fallbackUrl, fallbackDigest);
     }
 
     /// <summary>GitHub redirects asset downloads to <c>objects.githubusercontent.com</c>.</summary>

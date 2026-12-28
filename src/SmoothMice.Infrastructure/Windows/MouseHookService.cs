@@ -12,6 +12,14 @@ public sealed class MouseHookService : IDisposable
     private IntPtr _hook = IntPtr.Zero;
     private NativeMethods.LowLevelMouseProc? _proc;
 
+    // WH_MOUSE_LL / WH_KEYBOARD_LL: Windows Vista+ requires hMod == NULL (global low-level hook).
+    // A non-null module handle (e.g. apphost from GetModuleHandle(null)) can make SetWindowsHookEx fail,
+    // which crashes startup right after install (single-file publish).
+    // Replaceable so that tests never install a real hook.
+    internal Func<NativeMethods.LowLevelMouseProc, IntPtr> SetNativeHook { get; set; } =
+        proc => NativeMethods.SetWindowsHookEx(NativeMethods.WhMouseLl, proc, IntPtr.Zero, 0);
+    internal Func<IntPtr, bool> RemoveNativeHook { get; set; } = NativeMethods.UnhookWindowsHookEx;
+
     public bool IsInstalled => _hook != IntPtr.Zero;
 
     internal WheelInjectionGuard? InjectionGuard { get; set; }
@@ -51,12 +59,30 @@ public sealed class MouseHookService : IDisposable
             // reverse-pinvoke thunk benefits from the explicit preparation).
             RuntimeHelpers.PrepareDelegate(_proc);
 
-            // WH_MOUSE_LL / WH_KEYBOARD_LL: Windows Vista+ requires hMod == NULL (global low-level hook).
-            // A non-null module handle (e.g. apphost from GetModuleHandle(null)) can make SetWindowsHookEx fail,
-            // which crashes startup right after install (single-file publish).
-            _hook = NativeMethods.SetWindowsHookEx(NativeMethods.WhMouseLl, _proc, IntPtr.Zero, 0);
+            _hook = SetNativeHook(_proc);
             if (_hook == IntPtr.Zero)
                 throw new InvalidOperationException($"SetWindowsHookEx failed: {Marshal.GetLastWin32Error()}");
+        }
+    }
+
+    /// <summary>
+    /// Replaces an installed hook with a new one. Windows removes a low-level hook without notice when its
+    /// callbacks time out, and the old handle does not tell. Call it on the thread that installed the hook: its
+    /// callbacks run only while that thread pumps messages, so no event ever sees both hooks. If Windows refuses
+    /// the new hook, the old one stays.
+    /// </summary>
+    public bool Reinstall()
+    {
+        lock (_sync)
+        {
+            if (_hook == IntPtr.Zero || _proc is null)
+                return false;
+            var fresh = SetNativeHook(_proc);
+            if (fresh == IntPtr.Zero)
+                return false;
+            _ = RemoveNativeHook(_hook); // Fails when Windows already removed it.
+            _hook = fresh;
+            return true;
         }
     }
 
@@ -66,7 +92,7 @@ public sealed class MouseHookService : IDisposable
         {
             if (_hook == IntPtr.Zero)
                 return;
-            _ = NativeMethods.UnhookWindowsHookEx(_hook);
+            _ = RemoveNativeHook(_hook);
             _hook = IntPtr.Zero;
             _proc = null;
         }
