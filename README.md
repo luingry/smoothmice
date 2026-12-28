@@ -1,124 +1,118 @@
-# SmoothMice
-
-Windows-only desktop utility that smooths mouse wheel scrolling with per-application profiles, system tray controls, and JSON settings under `%AppData%\SmoothMice\settings.json`.
-
-**Open source:** the full source is on GitHub. Anyone can **fork** the repo, **edit** the code, and ship **their own build** or forked variant (respect the license file in the repository). Pull requests and issues are welcome if you want changes upstream.
-
-## App preview
-
 <p align="center">
-  <img src="docs/app-preview.png" alt="SmoothMice configuration window (animation and acceleration settings)." width="auto" />
+  <img src="docs/logo.png" alt="SmoothMice logo: a mouse with its scroll wheel" width="112" height="112" />
 </p>
 
-## Requirements
+<h1 align="center">SmoothMice</h1>
 
-- Windows 10/11 x64
-- [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0) (for `dotnet build` / `dotnet publish`)
+<p align="center">
+  <strong>Smooth scrolling for any mouse, in every Windows app.</strong><br />
+  Your wheel glides instead of jumping, with acceleration and a different feel for each app if you want one.
+</p>
 
-### Optional: install SDK + Inno via winget
+<p align="center">
+  <a href="https://github.com/luingry/smoothmice/releases/latest"><img src="https://img.shields.io/github/v/release/luingry/smoothmice?style=flat-square&label=release&color=F2A65A" alt="Latest release" /></a>
+  <img src="https://img.shields.io/badge/SwissTechKnife-module-E8743C?style=flat-square" alt="Also a SwissTechKnife module" />
+  <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?style=flat-square&logo=windows&logoColor=white" alt="Windows 10 | 11" />
+  <img src="https://img.shields.io/badge/.NET%20Framework-4.8-512BD4?style=flat-square" alt=".NET Framework 4.8" />
+  <img src="https://img.shields.io/badge/language-English-555?style=flat-square" alt="English" />
+  <img src="https://img.shields.io/badge/license-MIT-555?style=flat-square" alt="MIT license" />
+</p>
 
-```powershell
-winget install --id Microsoft.DotNet.SDK.8 -e --accept-package-agreements --accept-source-agreements
-winget install --id JRSoftware.InnoSetup -e --accept-package-agreements --accept-source-agreements
-```
+<p align="center">
+  <a href="https://github.com/luingry/smoothmice/releases/latest"><b>⬇ Download for Windows</b></a>
+  &nbsp;·&nbsp;
+  <a href="#how-it-works">How it works</a>
+  &nbsp;·&nbsp;
+  <a href="#swisstechknife-module">SwissTechKnife module</a>
+  &nbsp;·&nbsp;
+  <a href="#for-developers">For developers</a>
+</p>
 
-Inno may install under `%LocalAppData%\Programs\Inno Setup 6\`; [installer/build-installer.ps1](installer/build-installer.ps1) checks that path first.
+<p align="center">
+  <img src="docs/app-preview.png" alt="The SmoothMice window: app profile at the top, animation and acceleration settings in the middle, updates and tools below" width="380" />
+</p>
 
-## Build
+## Why
 
-```bash
-dotnet build SmoothMice.sln -c Release
-```
+On Windows, each click of the wheel makes the page jump a few lines. Your eyes lose the place, and long pages take a lot of wheel.
 
-Run the WPF app:
+SmoothMice turns each click into a short, fluid movement. It works with the mouse you already have, in the apps you already use.
 
-```bash
-dotnet run --project src/SmoothMice.App/SmoothMice.App.csproj -c Release
-```
+- **Smooth everywhere.** Browsers, editors, Explorer and chats all scroll the same way.
+- **Faster when you need it.** Spin the wheel quickly and it covers more distance; turn it slowly and it stays precise.
+- **A profile for each app.** Keep one feel for everything, and change it only where you want something different.
+- **Steps aside in games.** One option turns it off in games automatically.
+- **Light and quiet.** It lives in the notification area and nothing about how you use your PC is sent anywhere.
 
-Self-contained publish (for installer payload). In Git Bash, prefer explicit MSBuild properties (`--self-contained true` alone can miss bundling the runtime):
+## Getting started
 
-```bash
-dotnet publish src/SmoothMice.App/SmoothMice.App.csproj -c Release -p:PublishDebugSymbols=false
-```
+1. Download `SmoothMice_Setup_<version>.exe` from the [latest release](https://github.com/luingry/smoothmice/releases/latest) and run it. No administrator rights needed.
+2. Leave **Start SmoothMice when Windows starts** checked to have it every day.
+3. Scroll. It already works with the default settings.
 
-Published binaries: `src/SmoothMice.App/bin/Release/net48/publish/SmoothMice-{Version}.exe` (`{Version}` comes from [Directory.Build.props](Directory.Build.props); the Inno installer copies it as `SmoothMice.exe` into `{app}`).
+Windows may warn about an unknown publisher, because the installer is not signed: **More info** → **Run anyway**.
 
-## Tests
+## How it works
 
-```bash
-dotnet test SmoothMice.sln -c Release
-```
+| You want to… | Do this |
+|---|---|
+| Open the settings | Double-click the icon in the notification area, or right-click it → **Open settings** |
+| Turn it off for a moment | Right-click the icon → **Disable** |
+| Scroll farther with each click | Raise **Step size** |
+| Make the movement longer or snappier | Change **Animation time** |
+| Change how much speed adds distance | Pick a **Curve preset**, or adjust **Exponent** and **Max multiplier** |
+| Use other settings in one app | Click **+** and choose an open window or the program's file. Pick the profile in the list to edit it |
+| Leave one app alone | Create a profile for it and uncheck **Enabled** |
+| Keep it out of games | Check **Do not activate in games** |
+| Switch between light and dark | Click the button at the top left |
+| Go back to the original settings | **Reset all profiles** |
 
-## Wheel pulse diagnostics
+SmoothMice checks for new versions at the interval you choose under **Updates**.
 
-To inspect the raw physical pulses the hook receives, click **Scroll logs** at the bottom of the SmoothMice window. The modeless window shows each pulse live, before smoothing: relative and UTC time, axis, delta/direction, interval since the previous pulse on the same axis, the count within a 120 ms window, and burst/reversal markers.
+### Mice with a free-spin wheel
 
-Use **Clear** to reset rows, totals, and analysis before starting a controlled test. The view keeps at most the 500 most recent pulses; under overload, old pulses or those exceeding the local queue are dropped and the status shows the total. This mode creates no file and does not start the diagnostics writer.
+Some mice let the wheel spin freely, and it can rock a little when you lift the mouse or put it down, scrolling the page by accident. **Free-Spin Inertia Suppression (beta)** drops that unwanted movement. Try **Read-only** first to see what it would block, then switch to **Suppress**. For any other mouse, leave it off.
 
-The **Burst** marker appears on every pulse that completes or stays within a window of 4 or more same-axis pulses in 120 ms — so the total shown counts *marked pulses*, not distinct burst episodes. **Reversal** marks a direction change on the same axis within 150 ms. Both are heuristics for finding stretches worth comparing against the wheel's physical movement; on their own they do not prove a hardware defect. Also test in another app, port, or computer before concluding on a cause.
+### Is my wheel faulty?
 
-To also persist the same capture as NDJSON, start with:
-
-```powershell
-dotnet run --project src/SmoothMice.App/SmoothMice.App.csproj -c Release -- --scroll-log
-```
-
-Each run with the option creates one NDJSON file per session in `%LOCALAPPDATA%\SmoothMice\Diagnostics` (for example, `scroll-pulses-...ndjson`). Without `--scroll-log` there is no file and no persistence thread. The file can coexist with the live window; both receive the same physical pulse. Pulses Windows flags as injected (`LLMHF_INJECTED`), including those SmoothMice generates, are excluded before logging.
-
-There is a header line with the thresholds and one line per pulse: `utc` and `monotonic_ticks`, `axis`, `delta`/`direction`, `interval_ms` since the previous pulse on the same axis, `burst_120ms_count`, `short_burst`, `rapid_reversal`, `shift`, and the screen position `x`/`y`. The last line reports `records_written` and `dropped_pulses`. The queue is capped at 4,096 pulses and the file at 100,000 pulse lines; under overload, drops show up in the final summary so the hook is never delayed.
-
-`short_burst` and `rapid_reversal` use the same criteria as the live window.
-
-## Manual smoke tests (recommended)
-
-1. Launch the app, confirm defaults match your baseline profile.
-2. Toggle **Enabled** off: wheel should behave like Windows default (no interception).
-3. Toggle **Enabled** on: scrolling in Explorer/Chrome/VS Code should feel smoothed.
-4. **Horizontal wheel** (trackpad / tilt wheel): when **Horizontal scrolling** is on, horizontal deltas should smooth.
-5. Create an app-specific profile and verify it overrides the global profile for that executable.
-6. **Auto start on login**: verify `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\SmoothMice` points to the installed `SmoothMice.exe`.
-7. Tray menu: Open / Enable-Disable / Exit.
-
-## Installer (Inno Setup 6)
-
-1. Install [Inno Setup 6](https://jrsoftware.org/isdl.php) (includes `ISCC.exe`).
-2. From the repo root:
-
-```powershell
-.\installer\build-installer.ps1
-```
-
-Or double-click `installer\build-installer.cmd` (opens a window; pauses at the end).
-
-**Default installer** (`.\installer\build-installer.ps1`): publishes for **.NET Framework 4.8** without runtime bundling and installs `SmoothMice-{Version}.exe` with the required DLLs. .NET Framework 4.8 ships with Windows 10/11; after install, the file on disk is still `SmoothMice.exe`.
-
-```powershell
-.\installer\build-installer.ps1
-```
-
-Output: `artifacts\installer\SmoothMice_Setup_{version}.exe` — `version` is the MSBuild `Version` in [Directory.Build.props](Directory.Build.props) (the [installer/build-installer.ps1](installer/build-installer.ps1) script passes it to Inno). Per-version history: [release-notes.md](release-notes.md).
-
-Manual steps: `dotnet publish` as in [installer/build-installer.ps1](installer/build-installer.ps1), then `ISCC.exe /DMyAppVersion=x.y.z /DMyPublishedExe=SmoothMice-x.y.z.exe installer\SmoothMice.Installer.iss` (values matching `Directory.Build.props`), or use the script.
+**Scroll logs** shows every movement of the wheel as it arrives, before any smoothing, and marks sudden bursts and direction changes. It is a good way to see whether an erratic scroll comes from the mouse itself. Test in another app, port or computer before blaming the hardware.
 
 ## SwissTechKnife module
 
-`src/SmoothMice.Module` packages SmoothMice as a [SwissTechKnife](https://github.com/luingry/SwissTechKnife) module (`smooth-mice`, activation `startup`). The module is a thin supervisor: it runs the regular app in its own process (`SmoothMice.Hosted.exe --hosted --parent <pid> --data <module data folder>`), so the mouse hook never shares the host's UI thread, GC or crashes. The module page shows the status and an **Abrir SmoothMice** button that opens the usual window.
+SmoothMice is also a module of [SwissTechKnife](https://github.com/luingry/SwissTechKnife), the app that brings small Windows tools together. Open SwissTechKnife → **Modules** → **SmoothMice** → **Install**.
 
-Hosted mode differences: settings live in the module's data folder (copied once from `%APPDATA%\SmoothMice` on first run); no tray icon, update check or Run-key auto-start (the host owns them); exits with the host or when the module is disabled. The same single-instance mutex as the standalone app keeps the two from hooking the mouse together: while a standalone SmoothMice runs, the module waits and takes over when it exits. The module restarts the app after a crash (at most 3 times a minute).
+Your settings are copied from the standalone app the first time. From then on SwissTechKnife starts, updates and closes it for you. To change something, open the module's page and click **Abrir SmoothMice**, or double-click its icon in the notification area.
+
+The two never run together: while the standalone app is open, the module waits, and it takes over when you close it.
+
+## Where your data lives
+
+Profiles and settings are in `%APPDATA%\SmoothMice\settings.json`, or in the module's data folder inside SwissTechKnife. SmoothMice has no account and no telemetry; it goes online only to look for updates.
+
+## Good to know
+
+- SmoothMice has to be running to smooth the scroll. Closing the window keeps it in the notification area; **Exit** in the icon's menu closes it for good.
+- A few apps handle the wheel in their own way. If one feels odd, turn SmoothMice off just for it with a profile, and [open an issue](https://github.com/luingry/smoothmice/issues).
+
+## Requirements
+
+Windows 10 or 11 (64-bit). .NET Framework 4.8 is already part of Windows.
+
+## For developers
 
 ```powershell
-powershell -File scripts/pack-module.ps1   # artifacts\module\smooth-mice-<ver>.zip + sha256/size
+dotnet build SmoothMice.sln -c Release
+dotnet test SmoothMice.sln -c Release
+.\installer\build-installer.ps1               # installer (Inno Setup 6)
+powershell -File scripts/pack-module.ps1      # SwissTechKnife module package
 ```
 
-`src/SmoothMice.Module/lib/SwissTechKnife.Sdk.dll` is a compile-only reference copied from a SwissTechKnife build; it is never packaged. Release the zip as a GitHub release asset under a `module-v<ver>` tag created with `--latest=false` (the app's update check reads `releases/latest`), then put its URL, sha256 and size in the host's `catalog/catalog.json`. Every repack changes the hash (zip timestamps), so upload exactly the zip whose hash is in the catalog.
+- [Build, diagnostics, installer and module](docs/DEVELOPMENT.md)
+- Version history: [release-notes.md](release-notes.md)
+- Known problems and their fixes: [ERRORS.md](ERRORS.md)
 
-## Repository
+Issues and pull requests are welcome.
 
-- **Upstream:** https://github.com/luingry/smoothmice  
-- **Fork & customize:** use GitHub **Fork**, clone your fork, change whatever you need, then `dotnet build` / `dotnet publish` as below. Your fork is yours to rename, rebrand, or extend — no permission needed beyond the repo license.
+## License
 
-## Notes
-
-- Low-level mouse hooks require the app to keep running; keep CPU usage low by design.
-- Some applications handle wheel messages uniquely; report odd cases as issues.
+[MIT](LICENSE) © luingry
